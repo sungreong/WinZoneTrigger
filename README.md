@@ -57,7 +57,7 @@
 
 좌표와 Wi-Fi 감지를 함께 켜면 **둘 중 하나가 일치할 때** 위치로 판단합니다. 진입 동작은 위치에 들어왔을 때 실행되며, 이미 해당 위치에 있는 동안에는 반복하지 않습니다. 단순 설정 저장으로 진입 상태를 초기화하지 않습니다.
 
-밝기 일정의 시간·밝기·야간 모드는 **앱 설정**에서 바로 추가·편집·삭제할 수 있습니다. 이전 화면은 **앱 설정 → 기존 고급 설정 열기**로 열 수 있습니다. 두 화면에서 편집했다면 새 화면의 `다시 불러오기`로 최신 설정을 가져오세요. [기존 고급 설정 참고](docs/LEGACY_UI.md)
+밝기 일정의 시간·밝기·야간 모드는 **앱 설정**에서 바로 추가·편집·삭제할 수 있습니다.
 
 창의 닫기 버튼은 트레이로 숨깁니다. 트레이의 `화면 앱 종료 (자동화 유지)`를 선택해도 자동화 엔진은 계속 실행됩니다. 상단의 `30분 쉬기`, `1시간 쉬기`, `오늘 자동화 끄기`는 즉시 적용됩니다. 오늘 끄기는 다음 날 자정에 끝나며 `자동화 재개`로 바로 해제할 수 있습니다. 편집 중인 다른 설정은 저장하거나 버리지 않습니다.
 
@@ -117,7 +117,7 @@ Windows에서 Rust MSVC 도구 체인, Visual Studio C++ 빌드 도구, Node.js/
 이 명령은 C# 엔진을 빌드하고 Tauri 앱과 NSIS 설치 파일을 만듭니다. 처음 실행할 때 프로젝트의 npm 의존성과 Rust crate를 내려받습니다.
 
 - `bin/WinZoneTrigger.exe` — Tauri 데스크톱 앱
-- `bin/WinZoneTrigger.Engine.exe` — 자동화 엔진과 기존 고급 설정 화면
+- `bin/WinZoneTrigger.Engine.exe` — 자동화 엔진
 - `dist/WinZoneTrigger_Setup.exe` — 배포용 설치 파일
 
 직접 실행할 때 두 실행 파일을 같은 폴더에 두세요. 엔진만 다시 빌드하려면 `build.ps1`을 사용합니다. Tauri 개발 실행은 엔진 빌드 후 `npm run tauri -- dev`입니다.
@@ -147,7 +147,7 @@ Wi-Fi 전원 복구 검사는 가짜 무선 장치로 전원 꺼짐→켜기 요
 
 - `desktop/`: 로컬 HTML/CSS/JavaScript 화면
 - `src-tauri/`: Rust 명령, 트레이, 단일 인스턴스, NSIS 패키징
-- `src/`: 기존 C# 자동화 엔진과 고급 설정 UI
+- `src/`: C# 자동화 엔진과 이전 화면의 내부 코드
 - `tests/`: UI 모델·설정·패키지 회귀 검사
 
 Tauri 구현은 [공식 Windows 설치 문서](https://v2.tauri.app/distribute/windows-installer/)와 [Rust 명령 호출 문서](https://v2.tauri.app/develop/calling-rust/)를 따릅니다.

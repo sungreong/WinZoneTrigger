@@ -163,12 +163,3 @@ pub fn open_config_folder() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
-
-#[tauri::command]
-pub fn open_legacy(app: AppHandle) -> Result<(), String> {
-    command(&app)?
-        .arg("--legacy-ui")
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}

@@ -33,8 +33,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bridge::engine_request,
             bridge::read_status,
-            bridge::open_config_folder,
-            bridge::open_legacy
+            bridge::open_config_folder
         ])
         .setup(|app| {
             if std::env::args().any(|a| a == "--verify-package") {

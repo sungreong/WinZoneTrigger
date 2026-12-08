@@ -127,7 +127,6 @@ $('content').addEventListener('click',event=>run(async()=>{
  case 'pause':await quickPause(paused(config)?'resume':'60');break;
  case 'startup':startup=await request('startup',{Enabled:!startup});render();toast(startup?'Windows 자동 시작을 등록했습니다.':'Windows 자동 시작을 해제했습니다.');break;
  case 'folder':if(!demo)await window.__TAURI__.core.invoke('open_config_folder');break;
- case 'legacy':if(dirty){toast('먼저 변경사항을 저장한 뒤 고급 설정을 열어주세요.',true);break;}if(!demo)await window.__TAURI__.core.invoke('open_legacy');break;
  }
 }));
 async function quickPause(mode){

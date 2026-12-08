@@ -60,7 +60,7 @@ export function settingsView(c,startup) {
  ${row('자동화 임시 정지',paused(c)?`재개 예정: ${e(new Date(Number(String(c.AutomationPausedUntilUtc).match(/\d+/)?.[0])).toLocaleString('ko-KR'))}`:'Wi-Fi 복구·진입 동작·앱 감시·밝기 일정을 함께 멈춥니다.',`<button class="button" data-action="pause">${paused(c)?'지금 재개':'1시간 정지'}</button>`)}
  </section><section class="panel">${header('내 조작 먼저','직접 바꾼 소리·밝기는 일정 시간 자동화보다 우선합니다.')}${row('수동 변경 존중','다른 앱에서 변경한 값도 수동 변경으로 취급합니다.',toggle('RespectManualChanges',c.RespectManualChanges??true,'수동 변경 유지','config'))}${field('수동 변경 유지 시간 (분)','ManualOverrideMinutes',c.ManualOverrideMinutes||60,{scope:'config',type:'number',attrs:'min="1" max="1440"'})}<p class="muted">소리는 다음 진입 동작에서, 밝기는 유지 시간이 지난 뒤 다음 일정 확인에서 적용합니다.</p></section>
  ${brightnessView(c)}
- <section class="panel">${header('로컬 데이터','모든 설정과 기록은 이 PC의 사용자 폴더에 보관됩니다.')}<div class="inline-actions"><button class="button" data-action="folder">설정 폴더 열기</button><button class="button" data-action="legacy">기존 고급 설정 열기</button></div></section>`;
+ <section class="panel">${header('로컬 데이터','모든 설정과 기록은 이 PC의 사용자 폴더에 보관됩니다.')}<div class="inline-actions"><button class="button" data-action="folder">설정 폴더 열기</button></div></section>`;
 }
 
 export function logsView(status) {
