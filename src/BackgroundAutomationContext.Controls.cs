@@ -19,6 +19,7 @@ namespace WinZoneTrigger
     internal sealed class ManualRunRequest
     {
         public string ZoneId { get; set; }
+        public string Revision { get; set; }
         public DateTime RequestedAtUtc { get; set; }
     }
     internal sealed partial class BackgroundAutomationContext
@@ -40,10 +41,16 @@ namespace WinZoneTrigger
             if (!File.Exists(path)) return;
             try
             {
-                var request = new JavaScriptSerializer().Deserialize<ManualRunRequest>(AtomicFile.Read(path));
-                File.Delete(path);
-                if (_config.IsAutomationPaused() || DateTime.UtcNow - request.RequestedAtUtc > TimeSpan.FromMinutes(2))
-                { UpdateAutomationEvent("지금 실행 취소: 일시 정지 중이거나 요청이 만료되었습니다.", null, null); return; }
+                var request = ConfigStore.WithLock(delegate
+                {
+                    var json = AtomicFile.Read(path);
+                    File.Delete(path);
+                    var item = new JavaScriptSerializer().Deserialize<ManualRunRequest>(json);
+                    return item != null && item.Revision == DesktopBridge.Revision() ? item : null;
+                });
+                if (request == null || _config.IsAutomationPaused() || !_config.Zones.Any(z => z.Id == request.ZoneId && z.Enabled)
+                    || DateTime.UtcNow - request.RequestedAtUtc > TimeSpan.FromMinutes(2))
+                { UpdateAutomationEvent("지금 실행 취소: 설정이 바뀌었거나 요청이 만료되었습니다.", null, null); return; }
                 _manualZoneId = request.ZoneId;
                 StartScan(true, false);
             }

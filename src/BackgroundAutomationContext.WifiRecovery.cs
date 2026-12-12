@@ -21,8 +21,8 @@ namespace WinZoneTrigger
         private void PollWifiRecovery()
         {
             if (_wifiRecoveryInProgress || _zoneActionInProgress || _scanInProgress
-                || _config.IsAutomationPaused() || DateTime.UtcNow < _nextWifiPollUtc) return;
-            List<ZoneRule> zones = _config.Zones.Where(z => z.Enabled && z.WifiRecoveryEnabled).Select(z => z.Clone()).ToList();
+                || DateTime.UtcNow < _nextWifiPollUtc || !WifiRadioRecovery.Allowed(_config)) return;
+            List<ZoneRule> zones = _config.Zones.Where(z => z.Enabled && z.WifiRecoveryEnabled && ZoneSchedule.Allows(z, DateTime.Now)).Select(z => z.Clone()).ToList();
             if (zones.Count == 0) return;
             if (!_wifiHistoryLoaded)
             {
@@ -39,6 +39,13 @@ namespace WinZoneTrigger
                 }
                 catch { }
             }
+            var serializer = new JavaScriptSerializer();
+            var keys = new HashSet<string>(zones.Select(z => serializer.Serialize(z)));
+            foreach (string obsolete in _wifiDue.Keys.Where(key => !keys.Contains(key)).ToList())
+            {
+                _wifiDue.Remove(obsolete);
+                _wifiFailures.Remove(obsolete);
+            }
             _wifiRecoveryInProgress = true;
             _nextWifiPollUtc = DateTime.UtcNow.AddSeconds(30);
             Task.Factory.StartNew(delegate
@@ -48,7 +55,7 @@ namespace WinZoneTrigger
                 {
                     WifiRadioResult radio;
                     using (var adapter = new NativeWifiRadio())
-                        radio = WifiRadioRecovery.Prepare(adapter, () => WifiRadioRecovery.Allowed(ConfigStore.Load()));
+                        radio = WifiRadioRecovery.Prepare(adapter, () => WifiRadioRecovery.Allowed(ConfigStore.ReadStrict()));
                     if (!radio.Ready)
                     {
                         state.Status = radio.Status;
@@ -77,10 +84,7 @@ namespace WinZoneTrigger
                             else
                             {
                                 // Re-read immediately before a side effect; edits/pause invalidate this batch.
-                                AppConfig latest = ConfigStore.Load();
-                                ZoneRule current = latest.Zones.FirstOrDefault(z => z.Id == selected.Id);
-                                if (latest.IsAutomationPaused() || current == null || !current.Enabled || !current.WifiRecoveryEnabled || !ZoneSchedule.Allows(current, DateTime.Now)
-                                    || new JavaScriptSerializer().Serialize(current) != new JavaScriptSerializer().Serialize(selected))
+                                if (!StillAllowed(selected))
                                 {
                                     state.Status = "cancelled";
                                     state.Message = "설정이 바뀌어 이번 확인을 건너뛰었습니다.";
@@ -95,7 +99,7 @@ namespace WinZoneTrigger
                                 }
                                 else
                                 {
-                                    WifiConnectionResult result = WifiActions.Connect(selected.ConnectProfile, selected.ConnectSsid);
+                                    WifiConnectionResult result = WifiActions.Connect(selected.ConnectProfile, selected.ConnectSsid, () => StillAllowed(selected));
                                     int failures;
                                     _wifiFailures.TryGetValue(scheduleKey, out failures);
                                     failures = result.Succeeded ? 0 : failures + 1;

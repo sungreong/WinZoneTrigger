@@ -4216,7 +4216,7 @@ dependencies = [
 
 [[package]]
 name = "win-zone-trigger"
-version = "1.0.67"
+version = "1.0.68"
 dependencies = [
  "serde_json",
  "tauri",

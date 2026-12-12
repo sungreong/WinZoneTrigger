@@ -33,7 +33,8 @@ namespace WinZoneTrigger
         private AppConfig _config;
         private DateTime _configLastWriteUtc;
         private bool _scanInProgress;
-        private bool _appWatchInProgress;
+        private volatile bool _appWatchInProgress;
+        private readonly HashSet<string> _confirmedZones = new HashSet<string>();
         private volatile bool _zoneActionInProgress;
         private bool _startupRetryActive;
         private int _startupRetryAttemptsRemaining;
@@ -83,7 +84,6 @@ namespace WinZoneTrigger
             DiagnosticsLog.WriteEvent("백그라운드 자동 실행 모드 시작");
             UpdateAutomationEvent("백그라운드 자동 실행 모드 시작", null, null);
             ResetTimers();
-            ApplyPowerSettings();
             ApplyBrightnessSchedule("백그라운드 시작 화면 밝기 일정");
             StartInitialScan();
         }
@@ -143,7 +143,7 @@ namespace WinZoneTrigger
             }
 
             _appWatchTimer.Stop();
-            _appWatchTimer.Interval = GetShortestAppWatchIntervalMilliseconds();
+            _appWatchTimer.Interval = AppWatchTiming.GuardPollIntervalMilliseconds;
             if (HasAppWatchZones())
             {
                 _appWatchTimer.Start();
@@ -162,7 +162,11 @@ namespace WinZoneTrigger
         {
             bool wasPaused = _automationWasPaused;
             ReloadConfigIfChanged();
+            if (_retryConfig) return;
             PollQuickControls();
+            if (_pendingConditionCheck && !_scanInProgress && !_appWatchInProgress && !_zoneActionInProgress && !_wifiRecoveryInProgress
+                && !_config.IsAutomationPaused() && !_startupRetryActive && HasZoneConditionScanZones())
+                StartScan(false, false);
             ObserveAudioState();
             PollWifiRecovery();
             if (DateTime.UtcNow - _lastHeartbeatUtc > TimeSpan.FromSeconds(60))
@@ -180,26 +184,22 @@ namespace WinZoneTrigger
                 ResetTimers();
             }
             ApplyBrightnessSchedule("자동화 임시 정지 해제 화면 밝기 일정");
-            if (HasZoneConditionScanZones())
+            if (HasZoneConditionScanZones() && !_scanInProgress)
             {
-                StartScan(false, false);
+                _pendingConditionCheck = true;
             }
         }
 
         private void BrightnessTimerTick(object sender, EventArgs e)
         {
-            if (ReloadConfigIfChanged())
-            {
-                ApplyBrightnessSchedule("설정 변경 화면 밝기 일정");
-                return;
-            }
+            if (ReloadConfigIfChanged()) return;
 
             ApplyBrightnessSchedule("시간대별 화면 밝기 일정");
         }
 
         private void ApplyBrightnessSchedule(string reason)
         {
-            if (_config != null && _config.IsAutomationPaused()) return;
+            if (_retryConfig || (_config != null && _config.IsAutomationPaused())) return;
             _brightnessScheduleRunner.Apply(_config, reason);
         }
 
@@ -326,6 +326,7 @@ namespace WinZoneTrigger
                 DiagnosticsLog.WriteEvent("백그라운드 앱 감시: 부팅 초기 확인과 병행합니다.");
             }
 
+            if (_zoneActionInProgress || _scanInProgress || _appWatchInProgress || _confirmedZones.Count == 0) return;
             bool resumeDetected = ConsumePowerResumeDetected();
             RunDueAppWatchChecks(resumeDetected, resumeDetected ? "절전 복귀 앱 감시" : "백그라운드 앱 감시");
         }
@@ -333,8 +334,9 @@ namespace WinZoneTrigger
         private void StartScan(bool forceScan, bool startupOnly)
         {
             ReloadConfigIfChanged();
-            if (_config != null && _config.IsAutomationPaused())
+            if (_retryConfig || _config.IsAutomationPaused())
             {
+                _manualZoneId = null;
                 return;
             }
             if (_scanInProgress || _appWatchInProgress || _zoneActionInProgress || _wifiRecoveryInProgress)
@@ -343,12 +345,14 @@ namespace WinZoneTrigger
                 return;
             }
 
+            if (_manualZoneId == null) _pendingConditionCheck = false;
+            var scannedConfig = _config;
             _scanInProgress = true;
             DiagnosticsLog.WriteThrottled("scan-start:" + startupOnly, startupOnly ? "백그라운드 시작 위치 확인" : "백그라운드 위치 조건 확인");
 
             Task.Factory.StartNew(delegate
             {
-                return CreateScanSnapshot(forceScan, _config.Zones.Any(z => z.Enabled && z.UseCoordinates));
+                return CreateScanSnapshot(forceScan, scannedConfig.Zones.Any(z => z.Enabled && z.UseCoordinates));
             }).ContinueWith(task => _uiContext.Post(delegate
             {
                 _scanInProgress = false;
@@ -361,8 +365,20 @@ namespace WinZoneTrigger
                     return;
                 }
 
+                ReloadConfigIfChanged();
+                if (!CanUseScan(scannedConfig, _config))
+                {
+                    _manualZoneId = null;
+                    UpdateAutomationEvent("설정 변경으로 이전 위치 확인 결과를 취소했습니다.", null, null);
+                    return;
+                }
                 ProcessScanResult(task.Result, startupOnly);
             }, null));
+        }
+
+        internal static bool CanUseScan(AppConfig scanned, AppConfig current)
+        {
+            return ReferenceEquals(scanned, current) && !current.IsAutomationPaused();
         }
 
         private ScanSnapshot CreateScanSnapshot(bool forceScan, bool requestLocation)
@@ -462,7 +478,7 @@ namespace WinZoneTrigger
 
             List<string> activeZoneIds = new List<string>();
             List<string> activeZoneNames = new List<string>();
-            bool preserveActiveZones = ScanReliability.HasTransientDetectionError(snapshot);
+            bool watchEntered = false;
             List<ZoneRule> zonesToTrigger = new List<ZoneRule>();
             var decisions = new List<ZoneDecision>();
             string manualZone = _manualZoneId;
@@ -476,7 +492,7 @@ namespace WinZoneTrigger
 
             foreach (ZoneRule zone in _config.Zones)
             {
-                zone.Normalize();
+                bool preserveActiveZones = ScanReliability.IsUnknown(zone, snapshot);
                 bool wasInside = IsZoneActive(zone);
                 ZoneMatchResult match = AnalyzeZoneMatch(zone, visibleSsids, currentLocation, startupOnly);
                 bool timeAllowed = ZoneSchedule.Allows(zone, DateTime.Now);
@@ -505,6 +521,7 @@ namespace WinZoneTrigger
                     Message = !zone.Enabled ? "위치 비활성" : !timeAllowed ? "요일·시간 조건 밖 · 실행 대기"
                     : !match.Matches && preserveActiveZones ? "감지 실패 · 현재 위치 확인 대기 (이전 진입 상태만 유지)"
                     : shouldTrigger ? reason + " → 실행 요청" : !near ? reason + " → 대기"
+                    : !actualNear ? reason + " · 이탈 확인 중"
                     : !eligible ? "위치 감지됨 · 진입 동작 지속 감시 꺼짐" : "이미 실행한 위치 · 중복 실행 건너뜀" });
 
                 if (manualZone != null && manualZone != zone.Id)
@@ -525,18 +542,22 @@ namespace WinZoneTrigger
                     DiagnosticsLog.WriteEvent("백그라운드 부팅 초기 동작 재시도 대상: " + zone.Name);
                 }
 
+                if (actualNear) _confirmedZones.Add(zone.Id);
+                else _confirmedZones.Remove(zone.Id);
+
                 if (near && !wasInside)
                 {
                     _insideZones[zone.Id] = true;
                     DiagnosticsLog.WriteEvent("백그라운드 위치 진입: " + zone.Name);
                     if (zone.GetEnabledAppWatchItems().Any())
                     {
-                        RunDueAppWatchChecks(true, "백그라운드 앱 감시 시작 확인");
+                        watchEntered = true;
                     }
                 }
                 else if (!near && wasInside)
                 {
                     _insideZones[zone.Id] = false;
+                    foreach (var item in zone.GetEnabledAppWatchItems()) _lastAppWatchChecks.Remove(zone.Id + ":" + item.Id);
                     DiagnosticsLog.WriteEvent("백그라운드 위치 이탈: " + zone.Name);
                 }
 
@@ -552,6 +573,8 @@ namespace WinZoneTrigger
                 }
             }
 
+            if (watchEntered && zonesToTrigger.Count == 0)
+                RunDueAppWatchChecks(false, "백그라운드 앱 감시 시작 확인");
             SaveDecisions(decisions);
             ReconcileAudio(activeZoneIds);
             LogConflictingWifiActions(zonesToTrigger);
@@ -574,270 +597,6 @@ namespace WinZoneTrigger
             {
                 StopStartupRetry("활성 위치를 찾지 못해 부팅 초기 확인을 종료합니다.");
             }
-        }
-
-        private void TriggerZone(ZoneRule zone, string reason, bool startupOnly)
-        {
-            string startMessage = reason + ": " + zone.Name;
-            DiagnosticsLog.WriteEvent(startMessage);
-            UpdateAutomationEvent(startMessage, "동작 실행 중: " + zone.Name, null);
-            EnqueueZoneAction(zone, reason, startupOnly);
-        }
-
-        private bool HasEligibleStartupWifiMatch(HashSet<string> visibleSsids, LocationInfo currentLocation)
-        {
-            foreach (ZoneRule zone in _config.Zones)
-            {
-                zone.Normalize();
-                if (!zone.Enabled || !ZoneSchedule.Allows(zone, DateTime.Now) || !zone.RunOnceAtStartup.GetValueOrDefault(true))
-                {
-                    continue;
-                }
-
-                ZoneMatchResult match = AnalyzeZoneMatch(zone, visibleSsids, currentLocation, true);
-                if (match.WifiMatch)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private void EnqueueZoneAction(ZoneRule zone, string reason, bool startupOnly)
-        {
-            lock (_actionQueueLock)
-            {
-                Task previous = _lastZoneActionTask;
-                _lastZoneActionTask = Task.Factory.StartNew(delegate
-                {
-                    if (previous != null)
-                    {
-                        try
-                        {
-                            previous.Wait();
-                        }
-                        catch
-                        {
-                        }
-                    }
-
-                    _zoneActionInProgress = true;
-                    try
-                    {
-                        if (IsAutomationPausedInSavedConfig())
-                        {
-                            DiagnosticsLog.WriteEvent("백그라운드 동작 실행 건너뜀: 자동화 임시 정지 중 - " + zone.Name);
-                            return;
-                        }
-
-                        AppConfig latest = ConfigStore.Load();
-                        ZoneRule current = latest.Zones.FirstOrDefault(z => z.Id == zone.Id);
-                        if (current == null || !current.Enabled || !ZoneSchedule.Allows(current, DateTime.Now)) return;
-                        ZoneExecutionResult result = ZoneExecutor.Execute(current, DiagnosticsLog.WriteEvent);
-                        bool completed = result != null && result.Completed;
-                        UpdateAutomationEvent(
-                            (completed ? "동작 실행 완료: " : "동작 실행 미완료: ") + zone.Name,
-                            (completed ? "완료: " : "미완료: ") + zone.Name,
-                            null);
-                        if (startupOnly)
-                        {
-                            if (completed)
-                            {
-                                MarkStartupZoneCompleted(zone);
-                                DiagnosticsLog.WriteEvent("백그라운드 부팅 초기 동작 완료 표시: " + zone.Name);
-                            }
-                            else
-                            {
-                                DiagnosticsLog.WriteEvent("백그라운드 부팅 초기 동작 미완료, 다음 확인에서 재시도: " + zone.Name);
-                            }
-                        }
-                        if (result != null && result.WifiConnectionVerified)
-                        {
-                            QueueFollowUpScan("Wi-Fi 연결 확인 후 follow-up scan: " + result.ConnectedSsid);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        DiagnosticsLog.Write("백그라운드 동작 실행 실패: " + (zone == null ? "" : zone.Name), ex);
-                        UpdateAutomationEvent("백그라운드 동작 실행 실패: " + (zone == null ? "" : zone.Name), "실패: " + (zone == null ? "" : zone.Name), null);
-                    }
-                    finally
-                    {
-                        _zoneActionInProgress = false;
-                        if (startupOnly)
-                        {
-                            PostStartupRetryCompletionCheck();
-                        }
-                    }
-                });
-            }
-        }
-
-        private void PostStartupRetryCompletionCheck()
-        {
-            SendOrPostCallback callback = delegate
-            {
-                if (!_startupRetryActive)
-                {
-                    return;
-                }
-
-                if (AllStartupRunOnceZonesTriggered())
-                {
-                    StopStartupRetry("시작 시 1회 실행 대상 위치 처리가 완료되어 부팅 초기 확인을 종료합니다.");
-                }
-                else if (_startupRetryAttemptsRemaining <= 0 && !_scanInProgress && !_zoneActionInProgress)
-                {
-                    StopStartupRetry("활성 위치를 찾지 못해 부팅 초기 확인을 종료합니다.");
-                }
-            };
-
-            if (_uiContext != null)
-            {
-                _uiContext.Post(callback, null);
-                return;
-            }
-
-            callback(null);
-        }
-
-        private void QueueFollowUpScan(string reason)
-        {
-            DiagnosticsLog.WriteEvent(reason);
-            Task.Factory.StartNew(delegate
-            {
-                for (int attempt = 1; attempt <= 6; attempt++)
-                {
-                    Thread.Sleep(3000);
-                    if (_scanInProgress || _appWatchInProgress || _zoneActionInProgress || _wifiRecoveryInProgress)
-                    {
-                        DiagnosticsLog.WriteEvent("follow-up scan 대기: 다른 자동 작업 진행 중 (" + attempt + "/6)");
-                        continue;
-                    }
-
-                    DiagnosticsLog.WriteEvent("follow-up scan 실행: Wi-Fi 연결 이후 조건 재확인");
-                    _uiContext.Post(delegate { StartScan(true, false); }, null);
-                    return;
-                }
-
-                DiagnosticsLog.WriteEvent("follow-up scan 포기: 자동 작업이 계속 진행 중입니다.");
-            });
-        }
-
-        private void RunDueAppWatchChecks(bool force, string reason)
-        {
-            if (_config != null && _config.IsAutomationPaused())
-            {
-                return;
-            }
-
-            if (_appWatchInProgress)
-            {
-                DiagnosticsLog.WriteEvent(reason + " 건너뜀: 다른 자동 작업 진행 중");
-                return;
-            }
-
-            DateTime now = DateTime.UtcNow;
-            List<Tuple<ZoneRule, AppWatchItem>> dueTargets = new List<Tuple<ZoneRule, AppWatchItem>>();
-            foreach (ZoneRule zone in _config.Zones.Where(z => z.Enabled && IsZoneActive(z) && ZoneSchedule.Allows(z, DateTime.Now)))
-            {
-                foreach (AppWatchItem item in zone.GetEnabledAppWatchItems())
-                {
-                    string key = zone.Id + ":" + item.Id;
-                    DateTime last;
-                    bool due = force
-                        || !_lastAppWatchChecks.TryGetValue(key, out last)
-                        || (now - last).TotalMilliseconds >= AppWatchTiming.GetGuardIntervalMilliseconds(item.IntervalValue, item.IntervalUnit);
-                    if (due)
-                    {
-                        _lastAppWatchChecks[key] = now;
-                        dueTargets.Add(Tuple.Create(zone.Clone(), item.Clone()));
-                    }
-                }
-            }
-
-            if (dueTargets.Count == 0)
-            {
-                return;
-            }
-
-            _appWatchInProgress = true;
-            DiagnosticsLog.WriteThrottled("watch-start", reason + " 시작: " + dueTargets.Count + "개 항목");
-            UpdateAutomationEvent(reason + " 시작: " + dueTargets.Count + "개 항목", null, "확인 중: " + dueTargets.Count + "개 항목");
-            Task.Factory.StartNew(delegate
-            {
-                foreach (Tuple<ZoneRule, AppWatchItem> target in dueTargets)
-                {
-                    if (IsAutomationPausedInSavedConfig())
-                    {
-                        DiagnosticsLog.WriteEvent(reason + " 건너뜀: 자동화 임시 정지 중");
-                        break;
-                    }
-
-                    var saved = ConfigStore.Load();
-                    var currentZone = saved.Zones.FirstOrDefault(z => z.Id == target.Item1.Id);
-                    if (saved.IsAutomationPaused() || currentZone == null || !currentZone.Enabled
-                        || !ZoneSchedule.Allows(currentZone, DateTime.Now)
-                        || !currentZone.GetEnabledAppWatchItems().Any(i => i.Id == target.Item2.Id)) continue;
-                    AppWatchItem item = target.Item2;
-                    string processName = AppWatchdog.NormalizeProcessName(item.ProcessName);
-                    if (string.IsNullOrWhiteSpace(processName) || string.IsNullOrWhiteSpace(item.LaunchTarget))
-                    {
-                        DiagnosticsLog.WriteEvent(reason + " 건너뜀: 앱 감시 설정 부족 - " + target.Item1.Name);
-                        continue;
-                    }
-
-                    try
-                    {
-                        DateTime checkedAtLocal = DateTime.Now;
-                        DateTime nextCheckAtLocal = checkedAtLocal.AddMilliseconds(
-                            AppWatchTiming.GetGuardIntervalMilliseconds(item.IntervalValue, item.IntervalUnit));
-                        bool requireWindow = item.RequireWindow.GetValueOrDefault(false);
-                        AppWatchCheckResult result = AppWatchdog.EnsureRunning(
-                            processName,
-                            item.LaunchTarget,
-                            requireWindow,
-                            DiagnosticsLog.WriteEvent);
-                        string itemText = BuildAppWatchStatusText(result.Summary, checkedAtLocal, nextCheckAtLocal);
-                        string appWatchText = target.Item1.Name + ": " + itemText;
-                        if (result.LaunchAttempted || !result.MeetsRequirement) DiagnosticsLog.WriteEvent(reason + " 결과(" + target.Item1.Name + "): " + itemText);
-                        else DiagnosticsLog.WriteThrottled("watch:" + target.Item1.Id + ":" + item.Id, reason + " 결과(" + target.Item1.Name + "): " + itemText);
-                        UpdateAutomationEvent(
-                            reason + " 결과(" + target.Item1.Name + "): " + itemText,
-                            null,
-                            appWatchText,
-                            target.Item1.Id,
-                            item.Id,
-                            itemText);
-                    }
-                    catch (Exception ex)
-                    {
-                        DiagnosticsLog.Write("백그라운드 앱 감시 실패: " + target.Item1.Name, ex);
-                        string itemText = "실패: " + target.Item1.Name;
-                        UpdateAutomationEvent(
-                            "백그라운드 앱 감시 실패: " + target.Item1.Name,
-                            null,
-                            itemText,
-                            target.Item1.Id,
-                            item.Id,
-                            itemText);
-                    }
-                }
-            }).ContinueWith(delegate(Task task)
-            {
-                try
-                {
-                    if (task != null && task.IsFaulted)
-                    {
-                        DiagnosticsLog.Write("백그라운드 앱 감시 작업 실패", task.Exception == null ? null : task.Exception.GetBaseException());
-                    }
-                }
-                finally
-                {
-                    _appWatchInProgress = false;
-                }
-            });
         }
 
         private bool HasStartupRunOnceZones()
@@ -870,19 +629,6 @@ namespace WinZoneTrigger
                 preventSleep ? "백그라운드 자동 감시 활성" : "자동 감시 비활성 또는 설정 꺼짐");
         }
 
-        private static bool IsAutomationPausedInSavedConfig()
-        {
-            try
-            {
-                AppConfig config = ConfigStore.Load();
-                return config != null && config.IsAutomationPaused();
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         private void HandlePowerModeChanged(PowerModes mode)
         {
             if (mode == PowerModes.Suspend)
@@ -894,7 +640,13 @@ namespace WinZoneTrigger
             if (mode == PowerModes.Resume)
             {
                 _powerResumeDetected = true;
-                _uiContext.Post(delegate { _nextWifiPollUtc = DateTime.MinValue; }, null);
+                _uiContext.Post(delegate
+            {
+                _confirmedZones.Clear();
+                _pendingConditionCheck = true;
+                _nextWifiPollUtc = DateTime.MinValue;
+                if (HasZoneConditionScanZones()) StartScan(true, false);
+            }, null);
                 UpdateAutomationEvent("절전 복귀 감지: 다음 앱 감시는 복귀 후 확인으로 기록됩니다.", null, null);
             }
         }

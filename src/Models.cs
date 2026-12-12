@@ -79,6 +79,7 @@ namespace WinZoneTrigger
                 MonitoringEnabled = false;
             }
 
+            if (ScanIntervalSeconds > 3600) ScanIntervalSeconds = 3600;
             if (ScanIntervalSeconds < 5)
             {
                 ScanIntervalSeconds = 30;
@@ -175,6 +176,8 @@ namespace WinZoneTrigger
                 });
                 firstZone.Normalize();
             }
+            // Once migrated, the per-zone lists own the watches, including deletions.
+            AppWatchEnabled = false;
         }
 
         public bool IsAutomationPaused()
@@ -483,6 +486,7 @@ namespace WinZoneTrigger
                 MonitoringEnabled = false;
             }
 
+            if (ScanIntervalSeconds > 3600) ScanIntervalSeconds = 3600;
             if (ScanIntervalSeconds < 5)
             {
                 ScanIntervalSeconds = 30;
@@ -527,12 +531,13 @@ namespace WinZoneTrigger
                 || !string.IsNullOrWhiteSpace(AppWatchLaunchTarget)
                 || !string.IsNullOrWhiteSpace(AppWatchProcessName);
 
+            bool migrateWatch = AppWatchItems == null && hasLegacyAppWatch;
             if (AppWatchItems == null)
             {
                 AppWatchItems = new List<AppWatchItem>();
             }
 
-            if (AppWatchItems.Count == 0 && hasLegacyAppWatch)
+            if (migrateWatch)
             {
                 AppWatchItems.Add(new AppWatchItem
                 {

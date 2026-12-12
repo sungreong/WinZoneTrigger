@@ -379,12 +379,15 @@ namespace WinZoneTrigger
         private Dictionary<string, int> _original;
         private Dictionary<string, int> _expected;
         private DateTime _holdUntilUtc;
+        private DateTime _retryAfterUtc;
+        private string _failedScheduleKey;
 
 
         public void Reset()
         {
             _lastAppliedScheduleKey = "";
             _lastFailureMessage = "";
+            _failedScheduleKey = null;
         }
 
         public void Apply(AppConfig config, string reason)
@@ -395,8 +398,7 @@ namespace WinZoneTrigger
                     && BrightnessOwnership.Same(_expected, BrightnessOwnership.Read()))
                     BrightnessOwnership.Restore(_original);
                 _original = null; _expected = null;
-                _lastAppliedScheduleKey = "";
-                _lastFailureMessage = "";
+                Reset();
                 return;
             }
 
@@ -419,11 +421,13 @@ namespace WinZoneTrigger
                 return;
             }
 
-            if (_original == null) _original = current;
+            if (_failedScheduleKey == target.Key && DateTime.UtcNow < _retryAfterUtc) return;
+            if (_original == null || _original.Count == 0) _original = current;
             BrightnessApplyResult result = BrightnessController.SetBrightness(target.BrightnessPercent);
-            string nightLightMessage = NightLightController.ApplyAction(target.NightLightAction);
+            string nightLightMessage = _failedScheduleKey == target.Key ? "" : NightLightController.ApplyAction(target.NightLightAction);
             if (result.Succeeded)
             {
+                _failedScheduleKey = null;
                 _expected = BrightnessOwnership.Read();
                 _lastAppliedScheduleKey = target.Key;
                 _lastFailureMessage = "";
@@ -446,7 +450,9 @@ namespace WinZoneTrigger
                 DiagnosticsLog.WriteEvent((reason ?? "화면 밝기 일정") + " 진입: " + nightLightMessage);
             }
 
-            _lastAppliedScheduleKey = target.Key;
+            _lastAppliedScheduleKey = "";
+            _failedScheduleKey = target.Key;
+            _retryAfterUtc = DateTime.UtcNow.AddMinutes(5);
         }
     }
 }

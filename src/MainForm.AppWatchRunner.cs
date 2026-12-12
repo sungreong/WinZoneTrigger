@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -89,7 +89,7 @@ namespace WinZoneTrigger
                     item.Normalize();
                     DateTime last;
                     string key = BuildAppWatchStatusKey(zone.Id, item.Id);
-                    int interval = AppWatchTiming.GetGuardIntervalMilliseconds(item.IntervalValue, item.IntervalUnit);
+                    int interval = AppWatchTiming.GetIntervalMilliseconds(item.IntervalValue, item.IntervalUnit);
                     bool due = force
                         || !_lastAppWatchChecks.TryGetValue(key, out last)
                         || (now - last).TotalMilliseconds >= interval;
@@ -428,7 +428,7 @@ namespace WinZoneTrigger
                 return null;
             }
 
-            int interval = AppWatchTiming.GetGuardIntervalMilliseconds(item.IntervalValue, item.IntervalUnit);
+            int interval = AppWatchTiming.GetIntervalMilliseconds(item.IntervalValue, item.IntervalUnit);
             DateTime lastUtc;
             string key = BuildAppWatchStatusKey(zone.Id, item.Id);
             if (!string.IsNullOrWhiteSpace(key) && _lastAppWatchChecks.TryGetValue(key, out lastUtc))
@@ -481,7 +481,7 @@ namespace WinZoneTrigger
                 return null;
             }
 
-            int interval = AppWatchTiming.GetGuardIntervalMilliseconds(item.IntervalValue, item.IntervalUnit);
+            int interval = AppWatchTiming.GetIntervalMilliseconds(item.IntervalValue, item.IntervalUnit);
             return checkedAtLocal.AddMilliseconds(interval);
         }
 

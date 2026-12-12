@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -57,6 +57,14 @@ namespace WinZoneTrigger
 
     internal static class ScanReliability
     {
+        public static bool IsUnknown(ZoneRule zone, ScanSnapshot snapshot)
+        {
+            // Only failures of a configured detector can make this location uncertain.
+            bool wifi = zone.UseWifiCondition == true && zone.NearbySsids.Any(s => !string.IsNullOrWhiteSpace(s));
+            return (wifi && (snapshot == null || !string.IsNullOrWhiteSpace(snapshot.WifiError)))
+                || (zone.UseCoordinates && (snapshot == null || snapshot.LocationResult == null || !snapshot.LocationResult.HasLocation));
+        }
+
         public static bool HasTransientDetectionError(ScanSnapshot snapshot)
         {
             if (snapshot == null)

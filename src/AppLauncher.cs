@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -68,17 +68,17 @@ namespace WinZoneTrigger
             LaunchApp(target, log, false);
         }
 
-        public static void LaunchAppIfNotRunning(string target, Action<string> log)
+        public static bool LaunchAppIfNotRunning(string target, Action<string> log)
         {
-            LaunchApp(target, log, true);
+            return LaunchApp(target, log, true);
         }
 
-        private static void LaunchApp(string target, Action<string> log, bool skipIfRunning)
+        private static bool LaunchApp(string target, Action<string> log, bool skipIfRunning)
         {
             string value = (target ?? "").Trim();
             if (value.Length == 0)
             {
-                return;
+                return true;
             }
             if (log == null)
             {
@@ -87,7 +87,7 @@ namespace WinZoneTrigger
 
             if (skipIfRunning && IsAppAlreadyRunning(value, log))
             {
-                return;
+                return true;
             }
 
             if (IsNotepadTarget(value))
@@ -99,8 +99,9 @@ namespace WinZoneTrigger
                 else
                 {
                     log("앱 실행 실패: 메모장을 찾지 못했습니다.");
+                    return false;
                 }
-                return;
+                return true;
             }
 
             if (string.Equals(value, "ChatGPT", StringComparison.OrdinalIgnoreCase))
@@ -112,8 +113,9 @@ namespace WinZoneTrigger
                 else
                 {
                     log("앱 실행 실패: ChatGPT 앱을 찾지 못했습니다. 설치되어 있거나 시작 메뉴에 보여야 합니다.");
+                    return false;
                 }
-                return;
+                return true;
             }
 
             if (string.Equals(value, "Obsidian", StringComparison.OrdinalIgnoreCase))
@@ -128,8 +130,9 @@ namespace WinZoneTrigger
                 else
                 {
                     log("앱 실행 실패: Obsidian 앱을 찾지 못했습니다. 설치되어 있거나 시작 메뉴에 보여야 합니다.");
+                    return false;
                 }
-                return;
+                return true;
             }
 
             if (string.Equals(value, "Teams", StringComparison.OrdinalIgnoreCase)
@@ -142,8 +145,9 @@ namespace WinZoneTrigger
                 else
                 {
                     log("앱 실행 실패: Microsoft Teams 앱을 찾지 못했습니다. 설치되어 있거나 시작 메뉴에 보여야 합니다.");
+                    return false;
                 }
-                return;
+                return true;
             }
 
             if (string.Equals(value, "Docker", StringComparison.OrdinalIgnoreCase)
@@ -158,8 +162,9 @@ namespace WinZoneTrigger
                 else
                 {
                     log("앱 실행 실패: Docker Desktop 앱을 찾지 못했습니다. Docker Desktop이 설치되어 있거나 시작 메뉴에 보여야 합니다.");
+                    return false;
                 }
-                return;
+                return true;
             }
 
             if (File.Exists(value) || Directory.Exists(value) || LooksLikeShellTarget(value))
@@ -171,29 +176,31 @@ namespace WinZoneTrigger
                 else
                 {
                     log("앱 실행 실패: 앱을 찾았지만 실행하지 못했습니다: " + value);
+                    return false;
                 }
-                return;
+                return true;
             }
 
             if (LooksLikeExecutableCommand(value) && TryStartShellTarget(value))
             {
                 log("앱 실행 성공: " + value);
-                return;
+                return true;
             }
 
             if (TryLaunchStartMenuApp(value))
             {
                 log("앱 실행 성공: " + value);
-                return;
+                return true;
             }
 
             if (TryStartShellTarget(value))
             {
                 log("앱 실행 성공: " + value);
-                return;
+                return true;
             }
 
             log("앱 실행 실패: 앱을 찾지 못했습니다: " + value);
+            return false;
         }
 
         private static bool IsAppAlreadyRunning(string target, Action<string> log)

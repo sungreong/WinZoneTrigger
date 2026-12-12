@@ -7,6 +7,13 @@ namespace WinZoneTrigger
 {
     internal sealed partial class BackgroundAutomationContext
     {
+        private static readonly int EngineProcessId = ReadProcessId();
+
+        private static int ReadProcessId()
+        {
+            using (var process = Process.GetCurrentProcess()) return process.Id;
+        }
+
         private void SaveAutomationState(
             List<string> activeZoneIds,
             List<string> activeZoneNames,
@@ -85,7 +92,7 @@ namespace WinZoneTrigger
             AutomationStateStore.Save(new AutomationStateSnapshot
             {
                 UpdatedAtLocal = DateTime.Now,
-                ProcessId = Process.GetCurrentProcess().Id,
+                ProcessId = EngineProcessId,
                 ActiveZoneIds = new List<string>(_stateActiveZoneIds),
                 ActiveZoneNames = new List<string>(_stateActiveZoneNames),
                 CurrentLocation = _stateCurrentLocation,

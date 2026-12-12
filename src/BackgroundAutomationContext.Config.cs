@@ -16,17 +16,6 @@ namespace WinZoneTrigger
             return intervals.Count == 0 ? 30 : intervals.Min();
         }
 
-        private int GetShortestAppWatchIntervalMilliseconds()
-        {
-            List<int> intervals = _config.Zones
-                .Where(z => z.Enabled)
-                .SelectMany(z => z.GetEnabledAppWatchItems())
-                .Select(item => AppWatchTiming.GetGuardIntervalMilliseconds(item.IntervalValue, item.IntervalUnit))
-                .ToList();
-            int shortest = intervals.Count == 0 ? AppWatchTiming.DefaultGuardIntervalMilliseconds : intervals.Min();
-            return Math.Min(shortest, AppWatchTiming.GuardPollIntervalMilliseconds);
-        }
-
         private static string QuoteCommandArgument(string value)
         {
             return "\"" + (value ?? "").Replace("\"", "\\\"") + "\"";
@@ -39,7 +28,7 @@ namespace WinZoneTrigger
                 DateTime lastWriteUtc = File.Exists(ConfigStore.ConfigPath)
                     ? File.GetLastWriteTimeUtc(ConfigStore.ConfigPath)
                     : DateTime.MinValue;
-                if (lastWriteUtc <= _configLastWriteUtc)
+                if (lastWriteUtc == _configLastWriteUtc && !_retryConfig)
                 {
                     return false;
                 }
@@ -56,19 +45,53 @@ namespace WinZoneTrigger
             }
         }
 
+        private bool _retryConfig;
+        private bool _pendingConditionCheck;
+
         private void LoadConfigFromDisk(string reason, bool resetState)
         {
-            _config = ConfigStore.Load();
-            _config.Normalize();
-            _configLastWriteUtc = File.Exists(ConfigStore.ConfigPath)
-                ? File.GetLastWriteTimeUtc(ConfigStore.ConfigPath)
-                : DateTime.UtcNow;
+            var previous = _config;
+            try
+            {
+                // Read the timestamp first so a simultaneous save is seen on the next tick.
+                if (!resetState && !File.Exists(ConfigStore.ConfigPath)) ConfigStore.Load();
+                _configLastWriteUtc = File.GetLastWriteTimeUtc(ConfigStore.ConfigPath);
+                _config = ConfigStore.ReadStrict();
+                _retryConfig = false;
+            }
+            catch (Exception ex)
+            {
+                _config = ConfigStore.Inactive();
+                _retryConfig = true;
+                DiagnosticsLog.WriteThrottled("config-invalid", "설정 확인 실패 · 자동화 보류: " + ex.Message);
+                return;
+            }
 
             if (resetState)
             {
-                // Keep occupancy across unrelated edits so saving never replays entry actions.
-                foreach (string id in _insideZones.Keys.Where(id => !_config.Zones.Any(z => z.Id == id && z.Enabled)).ToList())
+                var enabled = new HashSet<string>(_config.Zones.Where(z => z.Enabled).Select(z => z.Id));
+                foreach (string id in _insideZones.Keys.Where(id => !enabled.Contains(id)).ToList())
+                {
                     _insideZones.Remove(id);
+                    _exitSince.Remove(id);
+                }
+                _confirmedZones.Clear();
+                _pendingConditionCheck = true;
+                _nextWifiPollUtc = DateTime.MinValue;
+                var retained = new HashSet<string>();
+                foreach (var zone in _config.Zones.Where(z => z.Enabled))
+                {
+                    var old = previous.Zones.FirstOrDefault(z => z.Id == zone.Id && z.Enabled);
+                    if (old == null) continue;
+                    foreach (var item in zone.GetEnabledAppWatchItems())
+                    {
+                        if (old.GetEnabledAppWatchItems().Any(w => w.Id == item.Id && w.LaunchTarget == item.LaunchTarget
+                            && w.ProcessName == item.ProcessName && w.RequireWindow == item.RequireWindow))
+                            retained.Add(zone.Id + ":" + item.Id);
+                    }
+                }
+                foreach (var key in _lastAppWatchChecks.Keys.Where(key => !retained.Contains(key)).ToList())
+                    _lastAppWatchChecks.Remove(key);
             }
 
             DiagnosticsLog.WriteEvent("백그라운드 설정 로드: " + reason + " / zones=" + _config.Zones.Count);

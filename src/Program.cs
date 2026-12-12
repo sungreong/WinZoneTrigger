@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -62,6 +62,10 @@ namespace WinZoneTrigger
                 DiagnosticsLog.WriteEvent("앱 종료: ApplicationExit");
             };
 
+            bool startMinimized = HasArgument(args, "--minimized");
+            if (startMinimized && !TryAcquireSingleInstance(@"Local\WinZoneTrigger.BackgroundInstance", "백그라운드"))
+                return 0;
+
             ConfigureCrashDumps();
 
             List<ProcessParentInfo> parentChain = ProcessDiagnostics.GetParentChain(Process.GetCurrentProcess().Id, 8);
@@ -72,16 +76,10 @@ namespace WinZoneTrigger
 
             try
             {
-                bool startMinimized = args != null && args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
                 bool startedFromWindowsStartup = args != null && args.Any(a => string.Equals(a, "--startup", StringComparison.OrdinalIgnoreCase));
                 TryRepairStartupRegistration();
                 if (startMinimized)
                 {
-                    if (!TryAcquireSingleInstance(@"Local\WinZoneTrigger.BackgroundInstance", "백그라운드"))
-                    {
-                        return 0;
-                    }
-
                     DiagnosticsLog.WriteEvent("최소화 시작: 백그라운드 자동 실행 컨텍스트를 사용합니다.");
                     Application.Run(new BackgroundAutomationContext());
                     return 0;
@@ -125,7 +123,7 @@ namespace WinZoneTrigger
             catch (Exception ex)
             {
                 DiagnosticsLog.Write(instanceName + " 단일 인스턴스 잠금 실패", ex);
-                return true;
+                return false;
             }
         }
 

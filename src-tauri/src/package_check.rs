@@ -16,7 +16,15 @@ pub fn run(app: AppHandle) {
         if zone["Id"].as_str().unwrap_or_default().is_empty() {
             return Err("New zone response was invalid".into());
         }
-        let state = crate::bridge::read_status();
+        let state = crate::bridge::status_snapshot(false);
+        if state["Logs"] != ""
+            || !crate::bridge::status_snapshot(true)["Logs"]
+                .as_str()
+                .unwrap_or("")
+                .contains("fixture")
+        {
+            return Err("Activity log selection failed".into());
+        }
         if state["Automation"]["ProcessId"] != 123 {
             return Err("Legacy BOM state was not readable".into());
         }

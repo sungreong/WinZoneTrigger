@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -797,7 +797,7 @@ namespace WinZoneTrigger
             List<int> intervals = _config.Zones
                 .Where(z => z.Enabled)
                 .SelectMany(z => z.GetEnabledAppWatchItems())
-                .Select(item => AppWatchTiming.GetGuardIntervalMilliseconds(item.IntervalValue, item.IntervalUnit))
+                .Select(item => AppWatchTiming.GetIntervalMilliseconds(item.IntervalValue, item.IntervalUnit))
                 .ToList();
 
             int shortest = intervals.Count == 0 ? AppWatchTiming.DefaultGuardIntervalMilliseconds : intervals.Min();

@@ -60,7 +60,9 @@ with tempfile.TemporaryDirectory(prefix='winzone-tests-') as folder:
     assert resumed['Config']['AutomationPausedUntilUtc'] is None
     zone['Enabled'] = True; config['AutomationPausedUntilUtc'] = None
     saved = call('save', Config=config, Revision=resumed['Revision'])['Result']
-    assert call('run-now', ZoneId=zone['Id'])['Ok']
+    assert not call('run-now', ZoneId=zone['Id'], Revision='stale')['Ok']
+    assert call('run-now', ZoneId=zone['Id'], Revision=saved['Revision'])['Ok']
+    assert not call('run-now', ZoneId=zone['Id'])['Ok']
     queued = json.loads((root / 'manual-run.json').read_text(encoding='utf-8-sig'))
     assert queued['ZoneId'] == zone['Id']  # queued only; no actual automation started
     zone['ScheduleDays'] = 0
@@ -70,6 +72,23 @@ with tempfile.TemporaryDirectory(prefix='winzone-tests-') as folder:
     zone['VolumePercent'] = 23
     config['BrightnessPeriods'].append(dict(config['BrightnessPeriods'][0], Id='duplicate'))
     assert not call('save', Config=config, Revision=saved['Revision'])['Ok']
+    config['BrightnessPeriods'].pop()
+    for field, invalid in [('ScanIntervalSeconds', 2147483647), ('WifiPriority', 101), ('Id', '')]:
+        old = zone.get(field)
+        zone[field] = invalid
+        assert not call('save', Config=config, Revision=saved['Revision'])['Ok'], field
+        zone[field] = old
+    watch = dict(Id='w', Enabled=True, LaunchTarget='', ProcessName='', IntervalUnit='Hours', IntervalValue=1)
+    zone['AppWatchItems'] = [watch]
+    assert not call('save', Config=config, Revision=saved['Revision'])['Ok']
+    watch.update(LaunchTarget='fixture.exe', ProcessName='fixture', IntervalValue=169)
+    assert not call('save', Config=config, Revision=saved['Revision'])['Ok']
+    watch.update(IntervalValue=168)
+    saved = call('save', Config=config, Revision=saved['Revision'])['Result']
+    saved['Config']['Zones'][0]['AppWatchItems'] = []
+    deleted = call('save', Config=saved['Config'], Revision=saved['Revision'])['Result']
+    assert not deleted['Config']['Zones'][0]['AppWatchItems']
+    assert not call('load')['Result']['Config']['Zones'][0]['AppWatchItems']
     (root / 'config.json').write_text('{ broken', encoding='utf-8')
     assert not call('load')['Ok']
     assert (root / 'config.json').read_text() == '{ broken'

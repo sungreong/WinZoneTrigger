@@ -112,7 +112,17 @@ pub(crate) fn request_sync(app: &AppHandle, request: Value) -> Result<Value, Str
     if response["Ok"] == true {
         // Starting an already running engine is a harmless no-op, protected by its named mutex.
         if operation == "save" || operation == "run-now" || operation == "pause" {
-            start_engine(app)?;
+            if let Err(error) = start_engine(app) {
+                if operation == "run-now" {
+                    return Err(format!(
+                        "실행 요청을 저장했지만 엔진을 시작하지 못했습니다. {error}"
+                    ));
+                }
+                // The file was committed. Preserve its new revision even if launch fails.
+                let mut saved = response["Result"].clone();
+                saved["EngineError"] = Value::String(error);
+                return Ok(saved);
+            }
         }
         Ok(response["Result"].clone())
     } else {
@@ -134,8 +144,17 @@ fn read_json(name: &str) -> Value {
 }
 
 #[tauri::command]
-pub fn read_status() -> Value {
+pub async fn read_status(include_logs: Option<bool>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || status_snapshot(include_logs.unwrap_or(false)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn status_snapshot(include_logs: bool) -> Value {
     let logs = (|| -> std::io::Result<String> {
+        if !include_logs {
+            return Ok(String::new());
+        }
         let mut file = fs::File::open(
             config_dir()
                 .map_err(std::io::Error::other)?

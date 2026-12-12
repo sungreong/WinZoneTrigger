@@ -22,7 +22,7 @@ namespace WinZoneTrigger
 {
     internal static class ZoneExecutor
     {
-        public static ZoneExecutionResult Execute(ZoneRule zone, Action<string> log)
+        public static ZoneExecutionResult Execute(ZoneRule zone, Action<string> log, Func<bool> allowed = null)
         {
             if (log == null)
             {
@@ -35,6 +35,13 @@ namespace WinZoneTrigger
                 ZoneName = zone == null ? "" : zone.Name
             };
 
+            Func<bool> cancelled = delegate
+            {
+                if (allowed == null || allowed()) return false;
+                log("설정 또는 실행 시간이 바뀌어 남은 동작을 취소했습니다.");
+                return true;
+            };
+            if (cancelled()) return executionResult;
             log("동작 실행 시작: " + zone.Name);
             bool wifiConnectRequested = zone.ConnectWifiEnabled.GetValueOrDefault(false);
             bool wifiConnectSucceeded = !wifiConnectRequested;
@@ -51,15 +58,11 @@ namespace WinZoneTrigger
                     else
                     {
                         string ssid = string.IsNullOrWhiteSpace(zone.ConnectSsid) ? zone.ConnectProfile : zone.ConnectSsid;
-                        WifiConnectionResult connectResult = WifiActions.Connect(zone.ConnectProfile, ssid);
+                        WifiConnectionResult connectResult = WifiActions.Connect(zone.ConnectProfile, ssid, allowed);
                         wifiConnectSucceeded = connectResult.Succeeded;
                         executionResult.WifiConnectionVerified = connectResult.Verified;
                         executionResult.ConnectedSsid = connectResult.ConnectedSsid;
                         log((connectResult.Succeeded ? "Wi-Fi 연결 성공: " : "Wi-Fi 연결 실패: ") + ssid + " -> " + connectResult.Summary);
-                        if (connectResult.Succeeded)
-                        {
-                            Thread.Sleep(2000);
-                        }
                     }
                 }
             }
@@ -81,29 +84,26 @@ namespace WinZoneTrigger
                 .ToList();
             if (chromeUrls.Count > 0)
             {
-                if (wifiConnectRequested && !wifiConnectSucceeded)
+                if (cancelled()) return executionResult;
+                try
                 {
-                    log("Chrome 탭 실행 건너뜀: Wi-Fi 연결이 성공하지 않았습니다.");
+                    AppLauncher.OpenChromeUrls(chromeUrls, log);
                 }
-                else
+                catch (Exception ex)
                 {
-                    try
-                    {
-                        AppLauncher.OpenChromeUrls(chromeUrls, log);
-                    }
-                    catch (Exception ex)
-                    {
-                        log("Chrome 실행 실패: " + ex.Message);
-                    }
+                    executionResult.PartialFailure = true;
+                    log("Chrome 실행 실패: " + ex.Message);
                 }
             }
 
+            if (cancelled()) return executionResult;
             try
             {
                 AudioAutomation.Apply(zone, log);
             }
             catch (Exception ex)
             {
+                executionResult.PartialFailure = true;
                 log("소리 동작 실패: " + ex.Message);
             }
 
@@ -111,10 +111,12 @@ namespace WinZoneTrigger
             {
                 try
                 {
-                    AppLauncher.LaunchAppIfNotRunning(app, log);
+                    if (cancelled()) return executionResult;
+                    if (!AppLauncher.LaunchAppIfNotRunning(app, log)) executionResult.PartialFailure = true;
                 }
                 catch (Exception ex)
                 {
+                    executionResult.PartialFailure = true;
                     DiagnosticsLog.Write("앱 실행 실패: " + app, ex);
                     log("앱 실행 실패: " + app + " -> " + ex.Message);
                 }
@@ -124,17 +126,20 @@ namespace WinZoneTrigger
             {
                 try
                 {
-                    CommandResult result = CommandRunner.Run("cmd.exe", "/c " + command, 20000);
+                    if (cancelled()) return executionResult;
+                    CommandResult result = CommandRunner.Run(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c " + command, 20000);
+                    if (!result.Succeeded) executionResult.PartialFailure = true;
                     log((result.Succeeded ? "명령어 성공: " : "명령어 실패: ") + command + " -> " + result.Summary);
                 }
                 catch (Exception ex)
                 {
+                    executionResult.PartialFailure = true;
                     log("명령어 실패: " + command + " -> " + ex.Message);
                 }
             }
 
             log("동작 실행 종료: " + zone.Name);
-            executionResult.Completed = true;
+            executionResult.Completed = !executionResult.PartialFailure;
             return executionResult;
         }
     }
@@ -146,12 +151,13 @@ namespace WinZoneTrigger
         public bool WifiConnectionRequested { get; set; }
         public bool WifiConnectionVerified { get; set; }
         public string ConnectedSsid { get; set; }
+        public bool PartialFailure { get; set; }
         public bool Completed { get; set; }
     }
 
     internal static class WifiActions
     {
-        public static WifiConnectionResult Connect(string profileName, string ssid)
+        public static WifiConnectionResult Connect(string profileName, string ssid, Func<bool> allowed = null)
         {
             using (Mutex gate = new Mutex(false, @"Local\WinZoneTrigger.WifiConnect"))
             {
@@ -163,6 +169,7 @@ namespace WinZoneTrigger
                     if (WifiRecoveryPolicy.AlreadyConnected(WifiLocator.GetVisibleNetworks(false), ssid))
                         return new WifiConnectionResult { RequestResult = new CommandResult { ExitCode = 0 }, TargetSsid = ssid,
                             ConnectedSsid = ssid, Verified = true, VerificationSummary = "이미 연결됨 · 연결 요청 건너뜀" };
+                    if (allowed != null && !allowed()) throw new OperationCanceledException("설정이 바뀌어 Wi-Fi 연결을 중단했습니다.");
                     return ConnectCore(profileName, ssid);
                 }
                 finally { if (acquired) gate.ReleaseMutex(); }
@@ -504,6 +511,32 @@ namespace WinZoneTrigger
 
     internal static class CommandRunner
     {
+        // Drain both pipes while the process is alive. Keep draining after the cap so
+        // verbose commands cannot block the child or retain unlimited output.
+        private static Task<string> Capture(StreamReader reader)
+        {
+            // .NET Framework process pipes are synchronous. Do not depend on free
+            // pool workers when an automation task is already waiting for this child.
+            return Task.Factory.StartNew(() => Drain(reader), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        private static string Drain(StreamReader reader)
+        {
+            const int limit = 1024 * 1024;
+            var text = new StringBuilder();
+            var buffer = new char[4096];
+            int count;
+            try
+            {
+                while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
+                    text.Append(buffer, 0, Math.Min(count, limit - text.Length));
+            }
+            catch (ObjectDisposedException) { }
+            catch (IOException) { }
+            return text.ToString();
+        }
+
         public static CommandResult Run(string fileName, string arguments, int timeoutMilliseconds)
         {
             CommandResult result = new CommandResult { ExitCode = -1, Output = "", Error = "" };
@@ -528,6 +561,8 @@ namespace WinZoneTrigger
                         return result;
                     }
 
+                    Task<string> stdout = Capture(process.StandardOutput);
+                    Task<string> stderr = Capture(process.StandardError);
                     if (!process.WaitForExit(timeoutMilliseconds))
                     {
                         result.TimedOut = true;
@@ -540,8 +575,10 @@ namespace WinZoneTrigger
                         }
                     }
 
-                    result.Output = process.StandardOutput.ReadToEnd();
-                    result.Error = process.StandardError.ReadToEnd();
+                    // A descendant can inherit a pipe after its parent has exited.
+                    Task.WaitAll(new Task[] { stdout, stderr }, 1000);
+                    if (stdout.IsCompleted) result.Output = stdout.Result;
+                    if (stderr.IsCompleted) result.Error = stderr.Result;
                     if (!result.TimedOut)
                     {
                         result.ExitCode = process.ExitCode;
